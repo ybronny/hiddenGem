@@ -1,4 +1,4 @@
-const state = { mode: 'login', pendingVerification: false };
+const state = { mode: 'login', pendingVerification: false, user: null };
 const grid = document.querySelector('#restaurant-grid');
 const emptyState = document.querySelector('#empty-state');
 const count = document.querySelector('#result-count');
@@ -28,8 +28,25 @@ async function loadRestaurants() {
 async function refreshSession() {
   const response = await fetch('/api/session');
   const data = await response.json();
-  document.querySelector('#account-button').textContent = data.user ? data.user.name.split(' ')[0] : 'Sign in';
+  state.user = data.user;
+  document.querySelector('#account-button').textContent = state.user ? 'Sign out' : 'Sign in';
   await loadRestaurants();
+}
+
+async function handleAccountButtonClick() {
+  if (!state.user) {
+    openAuth();
+    return;
+  }
+  const response = await fetch('/api/logout', { method: 'POST' });
+  const data = await response.json();
+  if (!response.ok) {
+    showToast(data.error || 'Could not sign out.');
+    return;
+  }
+  state.mode = 'login';
+  await refreshSession();
+  showToast(data.message);
 }
 
 function openAuth() {
@@ -45,7 +62,7 @@ function updateAuthView() {
   document.querySelector('[name="password"]').required = !verify;
   document.querySelector('[name="code"]').required = verify;
   document.querySelector('#auth-title').textContent = verify ? 'Check your inbox.' : register ? 'Make room for more.' : 'Welcome back.';
-  document.querySelector('#auth-copy').textContent = verify ? 'For this demo, your verification code is shown after registration.' : register ? 'Create a private list of places worth remembering.' : 'Save the spots you want to come back to.';
+  document.querySelector('#auth-copy').textContent = verify ? 'Enter the six-digit code sent to your email.' : register ? 'Create a private list of places worth remembering.' : 'Save the spots you want to come back to.';
   document.querySelector('#name-field').hidden = !register;
   document.querySelector('#code-field').hidden = !verify;
   document.querySelector('[name="email"]').hidden = verify;
@@ -59,7 +76,7 @@ document.querySelector('#search-form').addEventListener('submit', event => { eve
 document.querySelector('#cuisine-filter').addEventListener('change', loadRestaurants);
 document.querySelector('#sort-filter').addEventListener('change', loadRestaurants);
 document.querySelectorAll('.quick-tags button').forEach(button => button.addEventListener('click', () => { document.querySelector('#search-input').value = button.dataset.query; loadRestaurants(); document.querySelector('#discover').scrollIntoView({ behavior: 'smooth' }); }));
-document.querySelector('#account-button').addEventListener('click', openAuth);
+document.querySelector('#account-button').addEventListener('click', handleAccountButtonClick);
 document.querySelector('#close-modal').addEventListener('click', () => { modal.hidden = true; });
 document.querySelector('#auth-switch').addEventListener('click', () => { state.mode = state.mode === 'register' ? 'login' : 'register'; updateAuthView(); });
 
@@ -77,11 +94,12 @@ authForm.addEventListener('submit', async event => {
     return;
   }
   if (state.mode === 'register') {
-    message.textContent = `Demo code: ${data.demo_code}`;
+    message.textContent = data.message;
     state.mode = 'verify';
     updateAuthView();
     return;
   }
+  state.mode = 'login';
   modal.hidden = true;
   showToast(data.message);
   await refreshSession();

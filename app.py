@@ -1,13 +1,16 @@
-from datetime import datetime
+from datetime import datetime, timezone
 from functools import wraps
 import os
-import random
+import secrets
 import sqlite3
 
+import resend
+from dotenv import load_dotenv
 from flask import Flask, jsonify, render_template, request, session
 from werkzeug.security import check_password_hash, generate_password_hash
 
 
+load_dotenv()
 app = Flask(__name__)
 app.config["SECRET_KEY"] = os.environ.get("SECRET_KEY", "hidden-gem-dev-key")
 DATABASE = os.path.join(os.path.dirname(__file__), "hidden_gem.db")
@@ -97,6 +100,19 @@ def restaurant_json(row, favorite_ids=()):
     return item
 
 
+def send_verification_email(recipient, code):
+    resend.api_key = os.environ["RESEND_API_KEY"]
+    resend.Emails.send(
+        {
+            "from": os.environ["MAIL_FROM"],
+            "to": [recipient],
+            "subject": "Verify your Hidden Gem account",
+            "html": f"<p>Your Hidden Gem verification code is <strong>{code}</strong>.</p>",
+            "text": f"Your Hidden Gem verification code is {code}.",
+        }
+    )
+
+
 @app.get("/")
 def index():
     return render_template("index.html")
@@ -138,20 +154,31 @@ def register():
     password = payload.get("password", "")
     if not name or not email or len(password) < 8:
         return jsonify({"error": "Add your name, a valid email, and a password of at least 8 characters."}), 400
-    code = f"{random.randint(100000, 999999)}"
+    if not os.environ.get("RESEND_API_KEY") or not os.environ.get("MAIL_FROM"):
+        return jsonify({"error": "Email verification is not configured yet."}), 503
+    code = str(secrets.randbelow(900000) + 100000)
     connection = get_db()
     try:
         cursor = connection.execute(
             "INSERT INTO users (name, email, password_hash, verification_code, created_at) VALUES (?, ?, ?, ?, ?)",
-            (name, email, generate_password_hash(password), code, datetime.utcnow().isoformat()),
+            (name, email, generate_password_hash(password), code, datetime.now(timezone.utc).isoformat()),
         )
         connection.commit()
     except sqlite3.IntegrityError:
         connection.close()
         return jsonify({"error": "An account with that email already exists."}), 409
     connection.close()
+    try:
+        send_verification_email(email, code)
+    except Exception:
+        app.logger.exception("Failed to send verification email")
+        connection = get_db()
+        connection.execute("DELETE FROM users WHERE id = ? AND is_verified = 0", (cursor.lastrowid,))
+        connection.commit()
+        connection.close()
+        return jsonify({"error": "We couldn't send the verification email. Please try registering again."}), 502
     session["pending_user_id"] = cursor.lastrowid
-    return jsonify({"message": "Account created. Enter your verification code.", "demo_code": code})
+    return jsonify({"message": "Account created. Check your email for the verification code."})
 
 
 @app.post("/api/verify")
@@ -169,7 +196,7 @@ def verify():
     connection.close()
     session.pop("pending_user_id", None)
     session["user_id"] = user_id
-    return jsonify({"message": "Email verified. Welcome to Hidden Gem."})
+    return jsonify({"message": "Your email has been verified."})
 
 
 @app.post("/api/login")

@@ -1,5 +1,6 @@
 __pycache__/
 *.pyc
 hidden_gem.db
+hidden_gem.corrupt-*.db
 .venv/
 .env
