@@ -3,48 +3,108 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Hidden Gem | Find your next table</title>
+  <meta name="theme-color" content="#171714">
+  <title>Hidden Gem | Discover Kenyan dining</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@400;500;600&family=Playfair+Display:wght@500;600&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
 </head>
-<body>
+<body data-page="{{ page if page is defined else 'home' }}" data-restaurant-id="{{ restaurant_id if restaurant_id is defined else '' }}">
   <header class="topbar">
-    <a class="brand" href="/"><span class="brand-mark">HG</span><span>hidden gem</span></a>
-    <nav><a href="#discover">Discover</a><a href="#saved">Saved tables</a></nav>
-    <button class="button button-dark" id="account-button">Sign in</button>
+    <a class="brand" href="/" aria-label="Hidden Gem home">
+      <span class="brand-mark">HG</span>
+      <span>Hidden Gem</span>
+    </a>
+    <button class="nav-toggle" id="nav-toggle" aria-label="Open navigation" aria-expanded="false"><span></span><span></span></button>
+    <nav class="main-nav" id="main-nav" aria-label="Main navigation">
+      <a href="/">Home</a>
+      <a href="/restaurants">Restaurants</a>
+      <a href="/restaurants?price=Budget-friendly">Discover by Budget</a>
+      <a href="/drinks">Drinks</a>
+      <a href="/offers">Offers</a>
+      <a href="/about">About</a>
+    </nav>
+    <button class="account-button" id="account-button">Sign in</button>
   </header>
 
-  <main>
-    <section class="hero">
-      <div class="hero-copy">
-        <p class="eyebrow">A better way to eat out <span>///</span></p>
-        <h1>Find the place<br><em>you'll talk about.</em></h1>
-        <p class="hero-lede">Thoughtful spots, local favorites, and the tables hiding just around the corner.</p>
-        <form class="searchbar" id="search-form">
-          <span class="search-icon">⌕</span>
-          <input id="search-input" type="search" placeholder="Search a restaurant, cuisine, or neighborhood" autocomplete="off">
-          <button class="button button-accent" type="submit">Explore</button>
-        </form>
-        <div class="quick-tags"><button data-query="Italian">Italian</button><button data-query="Vegetarian">Vegetarian</button><button data-query="Brooklyn">Brooklyn</button><button data-query="Late night">Late night</button></div>
+  <div class="ambient-stage" aria-hidden="true">
+    <div class="service-scene">
+      <div class="service-table"></div>
+      <div class="gem-plinth"></div>
+      <div class="hidden-gem">
+        <span class="gem-facet-left"></span>
+        <span class="gem-facet-right"></span>
+        <i class="gem-glint"></i>
       </div>
-      <div class="hero-art" aria-label="Illustration of a table setting">
-        <div class="stamp">WORTH<br>THE<br>DETOUR</div>
-        <div class="plate"></div><div class="glass glass-one"></div><div class="glass glass-two"></div><div class="flower">✳</div>
-        <p class="art-caption">Good food<br>leaves a mark.</p>
+      <div class="service-cloche">
+        <div class="cloche-handle"></div>
+        <div class="cloche-shine"></div>
       </div>
-    </section>
+      <div class="waiter-arm"><span class="waiter-hand"><i></i><b></b></span></div>
+    </div>
+  </div>
 
-    <section class="discovery" id="discover">
-      <div class="section-heading"><div><p class="eyebrow">The shortlist <span>///</span></p><h2>Places with a point of view.</h2></div><div class="controls"><select id="cuisine-filter"><option>All cuisines</option><option>Italian</option><option>Indian</option><option>Japanese</option><option>Vegetarian</option><option>Korean</option><option>Modern American</option></select><select id="sort-filter"><option value="recommended">Sort: Recommended</option><option value="rating">Top rated</option><option value="name">Name</option></select></div></div>
-      <div class="results-meta"><span id="result-count">6 places found</span><span class="live-dot">● Open now nearby</span></div>
-      <div class="restaurant-grid" id="restaurant-grid"></div>
-      <div class="empty-state" id="empty-state" hidden>No hidden gems found for that search. Try a nearby neighborhood or cuisine.</div>
-    </section>
-  </main>
+  <main id="app-main"></main>
 
-  <div class="modal-backdrop" id="auth-modal" hidden><section class="auth-modal"><button class="close-button" id="close-modal" aria-label="Close">×</button><p class="eyebrow">Your table, your list <span>///</span></p><h2 id="auth-title">Welcome back.</h2><p class="modal-copy" id="auth-copy">Save the spots you want to come back to.</p><form id="auth-form"><div id="name-field" hidden><label>Name<input name="name" type="text" placeholder="Your name"></label></div><label>Email<input name="email" type="email" required placeholder="you@example.com"></label><label>Password<input name="password" type="password" required minlength="8" placeholder="8+ characters"></label><label id="code-field" hidden>Verification code<input name="code" inputmode="numeric" placeholder="6 digits"></label><button class="button button-accent full-width" id="auth-submit" type="submit">Sign in</button></form><button class="text-button" id="auth-switch" type="button">New here? Create an account</button><p class="form-message" id="form-message"></p></section></div>
+  <footer class="site-footer">
+    <a class="brand footer-brand" href="/"><span class="brand-mark">HG</span><span>Hidden Gem</span></a>
+    <p>Demonstration restaurant discovery platform for Kenya.</p>
+    <div><a href="/restaurants">Restaurants</a><a href="/drinks">Drinks</a><a href="/about">About</a></div>
+  </footer>
+
+  <div class="mood-modal-backdrop" id="mood-modal" hidden>
+    <section class="mood-modal" role="dialog" aria-modal="true" aria-labelledby="mood-title">
+      <button class="mood-close" id="close-mood" aria-label="Close mood selector">×</button>
+      <div class="mood-modal-heading">
+        <p class="eyebrow">Personalise your discovery</p>
+        <h2 id="mood-title">What are you in the mood for?</h2>
+        <p>Choose a dining mood. We’ll take you straight to the right Kenyan table.</p>
+      </div>
+      <div class="mood-modal-grid">
+        <a class="mood-modal-card" href="/restaurants?price=Budget-friendly">
+          <span class="mood-number">01</span>
+          <div class="mood-card-image mood-budget"></div>
+          <div class="mood-modal-copy"><h3>Budget Friendly</h3><p>Discover great food without spending too much.</p><span>Explore <b>→</b></span></div>
+        </a>
+        <a class="mood-modal-card" href="/restaurants?price=Mid-range">
+          <span class="mood-number">02</span>
+          <div class="mood-card-image mood-mid"></div>
+          <div class="mood-modal-copy"><h3>Mid-range</h3><p>Find quality restaurants with balanced pricing.</p><span>Explore <b>→</b></span></div>
+        </a>
+        <a class="mood-modal-card" href="/restaurants?price=Premium">
+          <span class="mood-number">03</span>
+          <div class="mood-card-image mood-premium"></div>
+          <div class="mood-modal-copy"><h3>Premium</h3><p>Explore exceptional dining experiences.</p><span>Explore <b>→</b></span></div>
+        </a>
+        <a class="mood-modal-card" href="/drinks">
+          <span class="mood-number">04</span>
+          <div class="mood-card-image mood-drinks"></div>
+          <div class="mood-modal-copy"><h3>Just a Drink</h3><p>Find the perfect place for your favourite drink.</p><span>Explore <b>→</b></span></div>
+        </a>
+      </div>
+      <a class="mood-skip" href="/restaurants">Skip preferences — explore everything</a>
+    </section>
+  </div>
+
+  <div class="modal-backdrop" id="auth-modal" hidden>
+    <section class="auth-modal" role="dialog" aria-modal="true" aria-labelledby="auth-title">
+      <button class="close-button" id="close-modal" aria-label="Close">×</button>
+      <p class="eyebrow">Your table, your list <span>///</span></p>
+      <h2 id="auth-title">Welcome back.</h2>
+      <p class="modal-copy" id="auth-copy">Save the spots you want to come back to.</p>
+      <form id="auth-form">
+        <div id="name-field" hidden><label>Name<input name="name" type="text" placeholder="Your name"></label></div>
+        <label>Email<input name="email" type="email" required placeholder="you@example.com"></label>
+        <label>Password<input name="password" type="password" required minlength="8" placeholder="8+ characters"></label>
+        <label id="code-field" hidden>Verification code<input name="code" inputmode="numeric" placeholder="6 digits"></label>
+        <button class="button button-gold full-width" id="auth-submit" type="submit">Sign in</button>
+      </form>
+      <button class="text-button" id="auth-switch" type="button">New here? Create an account</button>
+      <p class="form-message" id="form-message"></p>
+    </section>
+  </div>
   <div class="toast" id="toast" role="status"></div>
   <script src="{{ url_for('static', filename='app.js') }}"></script>
-  <script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-5661223776966513"
-     crossorigin="anonymous"></script>
 </body>
 </html>
