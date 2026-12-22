@@ -44,3 +44,21 @@ A restaurant discovery website with a Python backend. The current version includ
 6. Open `http://127.0.0.1:5000`.
 
 Set a strong `SECRET_KEY` environment variable before deploying to production.
+
+## Temporary superadmin demo data
+
+To populate the local database with clearly marked sample members, favorites, and dashboard records, run:
+
+```powershell
+python seed_admin_demo.py --seed
+```
+
+Refresh `/superadmin` to see the records. The dashboard identifies them as demo data; sample orders, transactions, billing, and integrations are illustrative and do not process payments or contact external services. Sample member accounts use reserved `.test` email addresses and are not intended for login. The seed includes unverified members and two pending restaurant listings so the superadmin can test verification and approval; approving a restaurant makes it visible on the public website.
+
+When testing is finished, remove only the records created by the demo seeder:
+
+```powershell
+python seed_admin_demo.py --cleanup
+```
+
+The seed command is safe to rerun. The cleanup command leaves ordinary users, favorites, and website content untouched, and restores the original approval states of the two sample restaurants.

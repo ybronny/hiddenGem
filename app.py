@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from functools import wraps
 import os
 import secrets
@@ -14,6 +14,7 @@ load_dotenv()
 app = Flask(__name__)
 app.config["SECRET_KEY"] = os.environ.get("SECRET_KEY", "hidden-gem-dev-key")
 DATABASE = os.path.join(os.path.dirname(__file__), "hidden_gem.db")
+ADMIN_DEMO_TAG = "admin-dashboard-preview-v1"
 
 RESTAURANTS = [
     ("Ember & Oak", "Contemporary African", "Westlands", "4.9", "Premium", "1.2 km", "steakhouse, date night, whisky", "#30251D", "A dramatic Nairobi steakhouse pairing flame-grilled Kenyan cuts with contemporary African flavours.", "4:00 PM - 11:30 PM", "+254 700 100 101", "demo@emberandoak.co.ke", "https://images.unsplash.com/photo-1547592180-85f173990554?auto=format&fit=crop&w=1800&q=85", "1"),
@@ -61,7 +62,8 @@ def init_db():
             gallery TEXT,
             delivery INTEGER NOT NULL DEFAULT 0,
             offers_drinks INTEGER NOT NULL DEFAULT 1,
-            promotion TEXT
+            promotion TEXT,
+            is_verified INTEGER NOT NULL DEFAULT 1
         );
         CREATE TABLE IF NOT EXISTS users (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -93,6 +95,7 @@ def init_db():
         "delivery": "INTEGER NOT NULL DEFAULT 0",
         "offers_drinks": "INTEGER NOT NULL DEFAULT 1",
         "promotion": "TEXT",
+        "is_verified": "INTEGER NOT NULL DEFAULT 1",
     }
     for column, column_type in additions.items():
         if column not in restaurant_columns:
@@ -122,8 +125,116 @@ def init_db():
             featured INTEGER NOT NULL DEFAULT 0,
             FOREIGN KEY (restaurant_id) REFERENCES restaurants(id)
         );
+        CREATE TABLE IF NOT EXISTS admin_demo_activities (
+            reference TEXT PRIMARY KEY,
+            customer TEXT NOT NULL,
+            activity TEXT NOT NULL,
+            status TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS admin_demo_transactions (
+            reference TEXT PRIMARY KEY,
+            customer TEXT NOT NULL,
+            restaurant TEXT NOT NULL,
+            amount INTEGER NOT NULL,
+            method TEXT NOT NULL,
+            status TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS admin_demo_orders (
+            order_id TEXT PRIMARY KEY,
+            customer TEXT NOT NULL,
+            restaurant TEXT NOT NULL,
+            items INTEGER NOT NULL,
+            total INTEGER NOT NULL,
+            status TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS admin_demo_messages (
+            reference TEXT PRIMARY KEY,
+            customer TEXT NOT NULL,
+            subject TEXT NOT NULL,
+            channel TEXT NOT NULL,
+            status TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS admin_demo_team (
+            name TEXT PRIMARY KEY,
+            role TEXT NOT NULL,
+            tasks INTEGER NOT NULL,
+            response_minutes INTEGER NOT NULL,
+            status TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS admin_demo_campaigns (
+            campaign TEXT PRIMARY KEY,
+            audience TEXT NOT NULL,
+            reach INTEGER NOT NULL,
+            clicks INTEGER NOT NULL,
+            status TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS admin_demo_channels (
+            channel TEXT PRIMARY KEY,
+            visits INTEGER NOT NULL,
+            signups INTEGER NOT NULL,
+            share TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS admin_demo_roles (
+            role TEXT PRIMARY KEY,
+            members INTEGER NOT NULL,
+            permissions TEXT NOT NULL,
+            access TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS admin_demo_billing (
+            reference TEXT PRIMARY KEY,
+            plan TEXT NOT NULL,
+            amount INTEGER NOT NULL,
+            status TEXT NOT NULL,
+            issued TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS admin_demo_integrations (
+            service TEXT PRIMARY KEY,
+            purpose TEXT NOT NULL,
+            status TEXT NOT NULL,
+            last_sync TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS admin_demo_support (
+            reference TEXT PRIMARY KEY,
+            customer TEXT NOT NULL,
+            topic TEXT NOT NULL,
+            priority TEXT NOT NULL,
+            status TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS admin_demo_restaurant_state (
+            restaurant_id INTEGER PRIMARY KEY,
+            previous_is_verified INTEGER NOT NULL
+        );
         """
     )
+    user_columns = {row["name"] for row in connection.execute("PRAGMA table_info(users)").fetchall()}
+    if "role" not in user_columns:
+        connection.execute("ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'user'")
+    if "demo_tag" not in user_columns:
+        connection.execute("ALTER TABLE users ADD COLUMN demo_tag TEXT")
+
+    superadmin_username = os.environ.get("SUPERADMIN_USERNAME", "admin").strip().lower()
+    superadmin_password = os.environ.get("SUPERADMIN_PASSWORD", "M$L+123")
+    superadmin_email = os.environ.get("SUPERADMIN_EMAIL", "admin@hiddengem.local").strip().lower()
+    superadmin = connection.execute(
+        "SELECT * FROM users WHERE name = ? COLLATE NOCASE OR email = ?",
+        (superadmin_username, superadmin_email),
+    ).fetchone()
+    if superadmin:
+        connection.execute(
+            "UPDATE users SET name=?, email=?, password_hash=?, is_verified=1, role='superadmin' WHERE id=?",
+            (superadmin_username, superadmin_email, generate_password_hash(superadmin_password), superadmin["id"]),
+        )
+    else:
+        connection.execute(
+            "INSERT INTO users (name, email, password_hash, verification_code, is_verified, created_at, role) VALUES (?, ?, ?, '', 1, ?, 'superadmin')",
+            (superadmin_username, superadmin_email, generate_password_hash(superadmin_password), datetime.now(timezone.utc).isoformat()),
+        )
+
     restaurant_count = connection.execute("SELECT COUNT(*) FROM restaurants").fetchone()[0]
     expected_names = {row[0] for row in RESTAURANTS}
     current_names = {row[0] for row in connection.execute("SELECT name FROM restaurants").fetchall()}
@@ -218,7 +329,7 @@ def current_user():
     if not user_id:
         return None
     connection = get_db()
-    user = connection.execute("SELECT id, name, email, is_verified FROM users WHERE id = ?", (user_id,)).fetchone()
+    user = connection.execute("SELECT id, name, email, is_verified, role FROM users WHERE id = ?", (user_id,)).fetchone()
     connection.close()
     return user
 
@@ -228,6 +339,18 @@ def login_required(handler):
     def wrapped(*args, **kwargs):
         if not current_user():
             return jsonify({"error": "Please log in to continue."}), 401
+        return handler(*args, **kwargs)
+    return wrapped
+
+
+def superadmin_required(handler):
+    @wraps(handler)
+    def wrapped(*args, **kwargs):
+        user = current_user()
+        if not user:
+            return jsonify({"error": "Please log in to continue."}), 401
+        if user["role"] != "superadmin":
+            return jsonify({"error": "Superadmin access required."}), 403
         return handler(*args, **kwargs)
     return wrapped
 
@@ -269,7 +392,7 @@ def restaurants():
     drinks = request.args.get("drinks", "")
     sort = request.args.get("sort", "recommended")
     connection = get_db()
-    sql = "SELECT * FROM restaurants WHERE (name LIKE ? OR cuisine LIKE ? OR neighborhood LIKE ? OR tags LIKE ?)"
+    sql = "SELECT * FROM restaurants WHERE is_verified = 1 AND (name LIKE ? OR cuisine LIKE ? OR neighborhood LIKE ? OR tags LIKE ?)"
     term = f"%{query}%"
     params = [term, term, term, term]
     if cuisine != "All cuisines":
@@ -306,7 +429,9 @@ def session_info():
 @app.get("/api/restaurants/<int:restaurant_id>")
 def restaurant_detail(restaurant_id):
     connection = get_db()
-    row = connection.execute("SELECT * FROM restaurants WHERE id = ?", (restaurant_id,)).fetchone()
+    row = connection.execute(
+        "SELECT * FROM restaurants WHERE id = ? AND is_verified = 1", (restaurant_id,)
+    ).fetchone()
     if not row:
         connection.close()
         return jsonify({"error": "Restaurant not found."}), 404
@@ -330,7 +455,7 @@ def drinks():
                r.hero_image AS restaurant_image
         FROM drinks d
         JOIN restaurants r ON r.id = d.restaurant_id
-        WHERE 1=1
+        WHERE r.is_verified = 1
     """
     params = []
     if category != "All categories":
@@ -401,8 +526,12 @@ def verify():
 @app.post("/api/login")
 def login():
     payload = request.get_json() or {}
+    identifier = payload.get("email", "").strip().lower()
     connection = get_db()
-    user = connection.execute("SELECT * FROM users WHERE email = ?", (payload.get("email", "").strip().lower(),)).fetchone()
+    user = connection.execute(
+        "SELECT * FROM users WHERE email = ? OR name = ? COLLATE NOCASE",
+        (identifier, identifier),
+    ).fetchone()
     connection.close()
     if not user or not check_password_hash(user["password_hash"], payload.get("password", "")):
         return jsonify({"error": "Email or password is incorrect."}), 401
@@ -410,7 +539,10 @@ def login():
         session["pending_user_id"] = user["id"]
         return jsonify({"error": "Please verify your email before logging in.", "needs_verification": True}), 403
     session["user_id"] = user["id"]
-    return jsonify({"message": f"Welcome back, {user['name']}!"})
+    return jsonify({
+        "message": f"Welcome back, {user['name']}!",
+        "user": {"id": user["id"], "name": user["name"], "email": user["email"], "role": user["role"]},
+    })
 
 
 @app.post("/api/logout")
@@ -429,11 +561,294 @@ def favorite(restaurant_id):
         connection.execute("DELETE FROM favorites WHERE user_id = ? AND restaurant_id = ?", (user["id"], restaurant_id))
         saved = False
     else:
+        restaurant = connection.execute(
+            "SELECT is_verified FROM restaurants WHERE id = ?", (restaurant_id,)
+        ).fetchone()
+        if not restaurant or not restaurant["is_verified"]:
+            connection.close()
+            return jsonify({"error": "Restaurant not found."}), 404
         connection.execute("INSERT OR IGNORE INTO favorites (user_id, restaurant_id) VALUES (?, ?)", (user["id"], restaurant_id))
         saved = True
     connection.commit()
     connection.close()
     return jsonify({"saved": saved})
+
+
+@app.get("/api/admin/stats")
+@superadmin_required
+def admin_stats():
+    connection = get_db()
+    summary = {
+        "users": connection.execute("SELECT COUNT(*) FROM users WHERE role != 'superadmin'").fetchone()[0],
+        "verified_users": connection.execute("SELECT COUNT(*) FROM users WHERE role != 'superadmin' AND is_verified = 1").fetchone()[0],
+        "unverified_users": connection.execute("SELECT COUNT(*) FROM users WHERE role != 'superadmin' AND is_verified = 0").fetchone()[0],
+        "new_users_30d": connection.execute(
+            "SELECT COUNT(*) FROM users WHERE role != 'superadmin' AND date(created_at) >= date('now', '-30 days')"
+        ).fetchone()[0],
+        "restaurants": connection.execute("SELECT COUNT(*) FROM restaurants").fetchone()[0],
+        "verified_restaurants": connection.execute("SELECT COUNT(*) FROM restaurants WHERE is_verified = 1").fetchone()[0],
+        "pending_restaurants": connection.execute("SELECT COUNT(*) FROM restaurants WHERE is_verified = 0").fetchone()[0],
+        "drinks": connection.execute(
+            "SELECT COUNT(*) FROM drinks d JOIN restaurants r ON r.id = d.restaurant_id WHERE r.is_verified = 1"
+        ).fetchone()[0],
+        "menu_items": connection.execute(
+            "SELECT COUNT(*) FROM menu_items m JOIN restaurants r ON r.id = m.restaurant_id WHERE r.is_verified = 1"
+        ).fetchone()[0],
+        "offers": connection.execute(
+            "SELECT COUNT(*) FROM restaurants WHERE is_verified = 1 AND promotion IS NOT NULL AND TRIM(promotion) != ''"
+        ).fetchone()[0],
+        "favorites": connection.execute("SELECT COUNT(*) FROM favorites").fetchone()[0],
+        "new_users_7d": connection.execute(
+            "SELECT COUNT(*) FROM users WHERE role != 'superadmin' AND date(created_at) >= date('now', '-7 days')"
+        ).fetchone()[0],
+    }
+    users = [dict(row) for row in connection.execute(
+        """
+        SELECT id, name, email, created_at, is_verified,
+            CASE WHEN demo_tag = ? THEN 1 ELSE 0 END AS is_demo
+        FROM users
+        WHERE role != 'superadmin'
+        ORDER BY created_at DESC
+        LIMIT 100
+        """,
+        (ADMIN_DEMO_TAG,),
+    ).fetchall()]
+    restaurants = [dict(row) for row in connection.execute(
+        """
+        SELECT r.id, r.name, r.cuisine, r.neighborhood, r.rating, r.price, r.is_verified,
+               COUNT(f.user_id) AS favorites
+        FROM restaurants r
+        LEFT JOIN favorites f ON f.restaurant_id = r.id
+        GROUP BY r.id
+        ORDER BY r.name COLLATE NOCASE
+        LIMIT 100
+        """
+    ).fetchall()]
+    drinks = [dict(row) for row in connection.execute(
+        """
+        SELECT d.name, d.category, d.price, d.alcoholic, r.name AS restaurant
+        FROM drinks d JOIN restaurants r ON r.id = d.restaurant_id
+        WHERE r.is_verified = 1
+        ORDER BY r.name COLLATE NOCASE, d.name COLLATE NOCASE
+        LIMIT 200
+        """
+    ).fetchall()]
+    menu_items = [dict(row) for row in connection.execute(
+        """
+        SELECT m.name, m.category, m.price, m.featured, r.name AS restaurant
+        FROM menu_items m JOIN restaurants r ON r.id = m.restaurant_id
+        WHERE r.is_verified = 1
+        ORDER BY r.name COLLATE NOCASE, m.name COLLATE NOCASE
+        LIMIT 200
+        """
+    ).fetchall()]
+    offers = [dict(row) for row in connection.execute(
+        """
+        SELECT name, neighborhood, promotion, price
+        FROM restaurants
+        WHERE is_verified = 1 AND promotion IS NOT NULL AND TRIM(promotion) != ''
+        ORDER BY name COLLATE NOCASE
+        """
+    ).fetchall()]
+    cuisine_stats = [dict(row) for row in connection.execute(
+        "SELECT cuisine AS label, COUNT(*) AS listings, ROUND(AVG(rating), 1) AS rating FROM restaurants WHERE is_verified = 1 GROUP BY cuisine ORDER BY listings DESC, label"
+    ).fetchall()]
+    neighborhood_stats = [dict(row) for row in connection.execute(
+        "SELECT neighborhood AS label, COUNT(*) AS listings FROM restaurants WHERE is_verified = 1 GROUP BY neighborhood ORDER BY listings DESC, label"
+    ).fetchall()]
+    registration_stats = [dict(row) for row in connection.execute(
+        """
+        SELECT strftime('%Y-%m', created_at) AS month, COUNT(*) AS members
+        FROM users
+        WHERE role != 'superadmin' AND date(created_at) >= date('now', '-5 months', 'start of month')
+        GROUP BY strftime('%Y-%m', created_at)
+        ORDER BY month
+        """
+    ).fetchall()]
+    demo_activities = [dict(row) for row in connection.execute(
+        "SELECT customer, activity, status, reference, created_at FROM admin_demo_activities ORDER BY created_at DESC"
+    ).fetchall()]
+    demo_transactions = [dict(row) for row in connection.execute(
+        "SELECT reference, customer, restaurant, amount, method, status, created_at FROM admin_demo_transactions ORDER BY created_at DESC"
+    ).fetchall()]
+    demo_orders = [dict(row) for row in connection.execute(
+        "SELECT order_id, customer, restaurant, items, total, status, created_at FROM admin_demo_orders ORDER BY created_at DESC"
+    ).fetchall()]
+    demo_messages = [dict(row) for row in connection.execute(
+        "SELECT reference, customer, subject, channel, status, created_at FROM admin_demo_messages ORDER BY created_at DESC"
+    ).fetchall()]
+    demo_team = [dict(row) for row in connection.execute(
+        "SELECT name, role, tasks, response_minutes, status FROM admin_demo_team ORDER BY tasks DESC"
+    ).fetchall()]
+    demo_campaigns = [dict(row) for row in connection.execute(
+        "SELECT campaign, audience, reach, clicks, status FROM admin_demo_campaigns ORDER BY reach DESC"
+    ).fetchall()]
+    demo_channels = [dict(row) for row in connection.execute(
+        "SELECT channel, visits, signups, share FROM admin_demo_channels ORDER BY visits DESC"
+    ).fetchall()]
+    demo_roles = [dict(row) for row in connection.execute(
+        "SELECT role, members, permissions, access FROM admin_demo_roles ORDER BY members DESC"
+    ).fetchall()]
+    demo_billing = [dict(row) for row in connection.execute(
+        "SELECT reference, plan, amount, status, issued FROM admin_demo_billing ORDER BY issued DESC"
+    ).fetchall()]
+    demo_integrations = [dict(row) for row in connection.execute(
+        "SELECT service, purpose, status, last_sync FROM admin_demo_integrations ORDER BY service"
+    ).fetchall()]
+    demo_support = [dict(row) for row in connection.execute(
+        "SELECT reference, customer, topic, priority, status, created_at FROM admin_demo_support ORDER BY created_at DESC"
+    ).fetchall()]
+    tagged_demo_users = connection.execute(
+        "SELECT COUNT(*) FROM users WHERE demo_tag = ?", (ADMIN_DEMO_TAG,)
+    ).fetchone()[0]
+    demo_data_present = bool(tagged_demo_users or demo_activities or demo_transactions or demo_orders or demo_messages or demo_team or demo_campaigns or demo_channels or demo_roles or demo_billing or demo_integrations or demo_support)
+    connection.close()
+    activities = [{
+        "customer": user["name"],
+        "activity": "Registered account",
+        "status": "Verified" if user["is_verified"] else "Awaiting verification",
+        "reference": f"MEM-{user['id']}",
+        "created_at": user["created_at"],
+    } for user in users]
+    activities.extend(demo_activities)
+
+    simulation = request.args.get("simulation") == "1"
+    if simulation and not demo_data_present:
+        demo_names = [
+            "Amina Wanjiru", "Brian Otieno", "Chebet Kiptoo", "David Mwangi",
+            "Esther Njeri", "Faith Achieng", "George Kamau", "Hannah Wambui",
+            "Ian Mutua", "Joyce Atieno", "Kevin Barasa", "Lydia Muthoni",
+        ]
+        demo_days = [0, 1, 2, 4, 6, 9, 13, 20, 28, 40, 65, 95]
+        now = datetime.now(timezone.utc)
+        demo_users = [{
+            "id": f"DEMO-{index + 1:03d}",
+            "name": name,
+            "email": f"demo.member{index + 1:02d}@example.test",
+            "is_verified": int(index not in {2, 7, 10}),
+            "created_at": (now - timedelta(days=days)).isoformat(),
+        } for index, (name, days) in enumerate(zip(demo_names, demo_days))]
+        users.extend(demo_users)
+
+        demo_verified = sum(user["is_verified"] for user in demo_users)
+        demo_recent_week = sum(days <= 7 for days in demo_days)
+        demo_recent_month = sum(days <= 30 for days in demo_days)
+        summary["users"] += len(demo_users)
+        summary["verified_users"] += demo_verified
+        summary["unverified_users"] += len(demo_users) - demo_verified
+        summary["new_users_7d"] += demo_recent_week
+        summary["new_users_30d"] += demo_recent_month
+
+        registration_counts = {row["month"]: row["members"] for row in registration_stats}
+        for user in demo_users:
+            month = user["created_at"][:7]
+            registration_counts[month] = registration_counts.get(month, 0) + 1
+        registration_stats = [
+            {"month": month, "members": count}
+            for month, count in sorted(registration_counts.items())
+        ]
+
+        restaurant_by_id = {restaurant["id"]: restaurant for restaurant in restaurants}
+        restaurant_ids = list(restaurant_by_id)
+        simulated_favorites = []
+        for index in range(24):
+            user = demo_users[index % len(demo_users)]
+            restaurant_id = restaurant_ids[(index * 5 + 2) % len(restaurant_ids)]
+            restaurant = restaurant_by_id[restaurant_id]
+            created_at = (now - timedelta(hours=index * 7)).isoformat()
+            restaurant["favorites"] += 1
+            simulated_favorites.append({
+                "customer": user["name"],
+                "activity": f"Saved {restaurant['name']}",
+                "status": "Saved",
+                "reference": f"SIM-FAV-{index + 1:04d}",
+                "created_at": created_at,
+            })
+        summary["favorites"] += len(simulated_favorites)
+        activities.extend([{
+            "customer": user["name"],
+            "activity": "Registered account",
+            "status": "Verified" if user["is_verified"] else "Awaiting verification",
+            "reference": f"SIM-MEM-{index + 1:03d}",
+            "created_at": user["created_at"],
+        } for index, user in enumerate(demo_users)])
+        activities.extend(simulated_favorites)
+
+    users.sort(key=lambda user: user["created_at"], reverse=True)
+    activities.sort(key=lambda activity: activity["created_at"], reverse=True)
+    return jsonify({
+        "summary": summary,
+        "users": users,
+        "restaurants": restaurants,
+        "drinks": drinks,
+        "menu_items": menu_items,
+        "offers": offers,
+        "cuisine_stats": cuisine_stats,
+        "neighborhood_stats": neighborhood_stats,
+        "registration_stats": registration_stats,
+        "activities": activities[:100],
+        "demo_data_present": demo_data_present,
+        "demo_transactions": demo_transactions,
+        "demo_orders": demo_orders,
+        "demo_messages": demo_messages,
+        "demo_team": demo_team,
+        "demo_campaigns": demo_campaigns,
+        "demo_channels": demo_channels,
+        "demo_roles": demo_roles,
+        "demo_billing": demo_billing,
+        "demo_integrations": demo_integrations,
+        "demo_support": demo_support,
+        "simulation": simulation,
+    })
+
+
+@app.post("/api/admin/members/<int:user_id>/verify")
+@superadmin_required
+def admin_verify_member(user_id):
+    connection = get_db()
+    user = connection.execute(
+        "SELECT id, name, is_verified FROM users WHERE id = ? AND role != 'superadmin'",
+        (user_id,),
+    ).fetchone()
+    if not user:
+        connection.close()
+        return jsonify({"error": "Member not found."}), 404
+    if not user["is_verified"]:
+        connection.execute(
+            "UPDATE users SET is_verified = 1, verification_code = '' WHERE id = ?",
+            (user_id,),
+        )
+        connection.commit()
+    connection.close()
+    return jsonify({"message": f"{user['name']} is verified.", "is_verified": True})
+
+
+@app.post("/api/admin/restaurants/<int:restaurant_id>/verify")
+@superadmin_required
+def admin_verify_restaurant(restaurant_id):
+    connection = get_db()
+    restaurant = connection.execute(
+        "SELECT id, name, is_verified FROM restaurants WHERE id = ?", (restaurant_id,)
+    ).fetchone()
+    if not restaurant:
+        connection.close()
+        return jsonify({"error": "Restaurant not found."}), 404
+    if not restaurant["is_verified"]:
+        connection.execute(
+            "UPDATE restaurants SET is_verified = 1 WHERE id = ?", (restaurant_id,)
+        )
+        connection.commit()
+    connection.close()
+    return jsonify({
+        "message": f"{restaurant['name']} is approved and visible on the website.",
+        "is_verified": True,
+    })
+
+
+@app.get("/superadmin")
+@superadmin_required
+def superadmin_dashboard():
+    return render_template("index.html", page="superadmin")
 
 
 @app.get("/restaurants")
