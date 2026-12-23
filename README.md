@@ -62,3 +62,34 @@ python seed_admin_demo.py --cleanup
 ```
 
 The seed command is safe to rerun. The cleanup command leaves ordinary users, favorites, and website content untouched, and restores the original approval states of the two sample restaurants.
+
+## Restaurant owner dashboard demo
+
+Seed a separate owner login for each demo restaurant, plus sample orders, staff, and waiter calls:
+
+```powershell
+python seed_owner_demo.py --seed
+```
+
+Sign in from the website with one of these accounts. Successful owner logins open `/owner`; each account can only see and manage its assigned restaurant. The shared demo password is `OwnerDemo!2026`.
+
+| Demo restaurant | Login email |
+| --- | --- |
+| Ember & Oak | `owner.ember-oak@example.test` |
+| The Swahili Manor | `owner.the-swahili-manor@example.test` |
+| Palazzo Verde | `owner.palazzo-verde@example.test` |
+| Sahara Noir | `owner.sahara-noir@example.test` |
+| Nyama Junction | `owner.nyama-junction@example.test` |
+| The Lamu Room | `owner.the-lamu-room@example.test` |
+| Kijani & Bun | `owner.kijani-bun@example.test` |
+| Mama Wanjiku's | `owner.mama-wanjiku-s@example.test` |
+| Corner Chapati | `owner.corner-chapati@example.test` |
+| Nairobi Street Spice | `owner.nairobi-street-spice@example.test` |
+| Pilau Corner | `owner.pilau-corner@example.test` |
+| Mbogi Local | `owner.mbogi-local@example.test` |
+
+The owner dashboard supports viewing demo reports, managing menu availability and dishes, creating sample POS/kiosk orders, updating order statuses, resolving waiter calls, and browsing sample staff and customer records. Dashboard orders and sales are illustrative; no real payment is taken. To remove the seeded owner accounts and their sample dashboard records, run:
+
+```powershell
+python seed_owner_demo.py --cleanup
+```

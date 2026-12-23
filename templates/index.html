@@ -4,21 +4,26 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="theme-color" content="#171714">
-  <title>Hidden Gem | Discover Kenyan dining</title>
+  <title>{{ 'Hidden Gem | Restaurant Owner' if page == 'owner' else 'Hidden Gem | Administration' if page == 'superadmin' else 'Hidden Gem | Discover Kenyan dining' }}</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@400;500;600&family=Playfair+Display:wght@500;600&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
 </head>
-<body class="{{ 'admin-body' if page == 'superadmin' else '' }}" data-page="{{ page if page is defined else 'home' }}" data-restaurant-id="{{ restaurant_id if restaurant_id is defined else '' }}">
-  {% if page == 'superadmin' %}
+<body class="{{ 'admin-body' if page in ('superadmin', 'owner') else '' }}" data-page="{{ page if page is defined else 'home' }}" data-restaurant-id="{{ restaurant_id if restaurant_id is defined else '' }}">
+  {% if page in ('superadmin', 'owner') %}
   <header class="topbar admin-topbar">
-    <a class="brand" href="/superadmin" aria-label="Hidden Gem administration">
+    <a class="brand" href="{{ '/owner' if page == 'owner' else '/superadmin' }}" aria-label="Hidden Gem {{ 'restaurant owner' if page == 'owner' else 'administration' }}">
       <span class="brand-mark">HG</span>
-      <span>Hidden Gem <small>ADMIN</small></span>
+      <span>Hidden Gem <small>{{ 'OWNER PANEL' if page == 'owner' else 'ADMIN' }}</small></span>
     </a>
+    {% if page == 'owner' %}
+    <a class="admin-action-button owner-visit-link" href="/" target="_blank" rel="noopener">↗ Visit website</a>
+    <span class="admin-topbar-label">Restaurant owner <strong id="owner-topbar-name">Owner</strong></span>
+    {% else %}
     <input class="admin-global-search" id="admin-global-search" type="search" placeholder="Search dashboard..." aria-label="Search all dashboard data">
     <span class="admin-topbar-label">Platform monitor</span>
+    {% endif %}
     <button class="account-button" id="account-button">Sign out</button>
   </header>
   {% else %}
@@ -40,7 +45,7 @@
   </header>
   {% endif %}
 
-  {% if page != 'superadmin' %}
+  {% if page not in ('superadmin', 'owner') %}
   <div class="ambient-stage" aria-hidden="true">
     <div class="service-scene">
       <div class="service-table"></div>
@@ -61,7 +66,7 @@
 
   <main id="app-main"></main>
 
-  {% if page != 'superadmin' %}
+  {% if page not in ('superadmin', 'owner') %}
   <footer class="site-footer">
     <a class="brand footer-brand" href="/"><span class="brand-mark">HG</span><span>Hidden Gem</span></a>
     <p>Demonstration restaurant discovery platform for Kenya.</p>

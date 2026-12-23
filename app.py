@@ -65,6 +65,12 @@ def init_db():
             promotion TEXT,
             is_verified INTEGER NOT NULL DEFAULT 1
         );
+        CREATE TABLE IF NOT EXISTS restaurant_owner_accounts (
+            user_id INTEGER PRIMARY KEY,
+            restaurant_id INTEGER NOT NULL UNIQUE,
+            FOREIGN KEY (user_id) REFERENCES users(id),
+            FOREIGN KEY (restaurant_id) REFERENCES restaurants(id)
+        );
         CREATE TABLE IF NOT EXISTS users (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             name TEXT NOT NULL,
@@ -123,6 +129,46 @@ def init_db():
             price INTEGER NOT NULL,
             image TEXT,
             featured INTEGER NOT NULL DEFAULT 0,
+            FOREIGN KEY (restaurant_id) REFERENCES restaurants(id)
+        );
+        CREATE TABLE IF NOT EXISTS owner_demo_orders (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            restaurant_id INTEGER NOT NULL,
+            order_code TEXT NOT NULL UNIQUE,
+            customer TEXT NOT NULL,
+            table_number TEXT,
+            status TEXT NOT NULL,
+            source TEXT NOT NULL DEFAULT 'Sample order',
+            created_at TEXT NOT NULL,
+            FOREIGN KEY (restaurant_id) REFERENCES restaurants(id)
+        );
+        CREATE TABLE IF NOT EXISTS owner_demo_order_items (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            order_id INTEGER NOT NULL,
+            menu_item_id INTEGER,
+            name TEXT NOT NULL,
+            quantity INTEGER NOT NULL,
+            unit_price INTEGER NOT NULL,
+            FOREIGN KEY (order_id) REFERENCES owner_demo_orders(id),
+            FOREIGN KEY (menu_item_id) REFERENCES menu_items(id)
+        );
+        CREATE TABLE IF NOT EXISTS owner_demo_staff (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            restaurant_id INTEGER NOT NULL,
+            name TEXT NOT NULL,
+            position TEXT NOT NULL,
+            shift TEXT NOT NULL,
+            status TEXT NOT NULL,
+            FOREIGN KEY (restaurant_id) REFERENCES restaurants(id),
+            UNIQUE (restaurant_id, name)
+        );
+        CREATE TABLE IF NOT EXISTS owner_demo_waiter_calls (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            restaurant_id INTEGER NOT NULL,
+            table_number TEXT NOT NULL,
+            request TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'Open',
+            created_at TEXT NOT NULL,
             FOREIGN KEY (restaurant_id) REFERENCES restaurants(id)
         );
         CREATE TABLE IF NOT EXISTS admin_demo_activities (
@@ -216,6 +262,9 @@ def init_db():
         connection.execute("ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'user'")
     if "demo_tag" not in user_columns:
         connection.execute("ALTER TABLE users ADD COLUMN demo_tag TEXT")
+    menu_columns = {row["name"] for row in connection.execute("PRAGMA table_info(menu_items)").fetchall()}
+    if "is_available" not in menu_columns:
+        connection.execute("ALTER TABLE menu_items ADD COLUMN is_available INTEGER NOT NULL DEFAULT 1")
 
     superadmin_username = os.environ.get("SUPERADMIN_USERNAME", "admin").strip().lower()
     superadmin_password = os.environ.get("SUPERADMIN_PASSWORD", "M$L+123")
@@ -355,6 +404,29 @@ def superadmin_required(handler):
     return wrapped
 
 
+def restaurant_owner_required(handler):
+    @wraps(handler)
+    def wrapped(*args, **kwargs):
+        user = current_user()
+        if not user:
+            return jsonify({"error": "Please log in to continue."}), 401
+        if user["role"] != "restaurant_owner":
+            return jsonify({"error": "Restaurant owner access required."}), 403
+        return handler(*args, **kwargs)
+    return wrapped
+
+
+def owner_restaurant(connection, user):
+    return connection.execute(
+        """
+        SELECT r.* FROM restaurant_owner_accounts a
+        JOIN restaurants r ON r.id = a.restaurant_id
+        WHERE a.user_id = ?
+        """,
+        (user["id"],),
+    ).fetchone()
+
+
 def restaurant_json(row, favorite_ids=()):
     item = dict(row)
     item["tags"] = [tag.strip() for tag in item["tags"].split(",")]
@@ -439,7 +511,7 @@ def restaurant_detail(restaurant_id):
     favorite_ids = set()
     if user:
         favorite_ids = {item[0] for item in connection.execute("SELECT restaurant_id FROM favorites WHERE user_id = ?", (user["id"],)).fetchall()}
-    menu = [dict(item) for item in connection.execute("SELECT * FROM menu_items WHERE restaurant_id = ? ORDER BY featured DESC, id", (restaurant_id,)).fetchall()]
+    menu = [dict(item) for item in connection.execute("SELECT * FROM menu_items WHERE restaurant_id = ? AND is_available = 1 ORDER BY featured DESC, id", (restaurant_id,)).fetchall()]
     drinks = [dict(item) for item in connection.execute("SELECT * FROM drinks WHERE restaurant_id = ? ORDER BY category, name", (restaurant_id,)).fetchall()]
     connection.close()
     return jsonify({"restaurant": restaurant_json(row, favorite_ids), "menu": menu, "drinks": drinks})
@@ -572,6 +644,403 @@ def favorite(restaurant_id):
     connection.commit()
     connection.close()
     return jsonify({"saved": saved})
+
+
+def owner_dashboard_payload(connection, restaurant):
+    restaurant_id = restaurant["id"]
+    summary = {
+        "revenue_today": connection.execute(
+            """
+            SELECT COALESCE(SUM(i.quantity * i.unit_price), 0)
+            FROM owner_demo_orders o JOIN owner_demo_order_items i ON i.order_id = o.id
+            WHERE o.restaurant_id = ? AND date(o.created_at) = date('now')
+                AND o.status != 'Cancelled'
+            """,
+            (restaurant_id,),
+        ).fetchone()[0],
+        "revenue_month": connection.execute(
+            """
+            SELECT COALESCE(SUM(i.quantity * i.unit_price), 0)
+            FROM owner_demo_orders o JOIN owner_demo_order_items i ON i.order_id = o.id
+            WHERE o.restaurant_id = ? AND date(o.created_at) >= date('now', 'start of month')
+                AND o.status != 'Cancelled'
+            """,
+            (restaurant_id,),
+        ).fetchone()[0],
+        "orders_today": connection.execute(
+            "SELECT COUNT(*) FROM owner_demo_orders WHERE restaurant_id = ? AND date(created_at) = date('now')",
+            (restaurant_id,),
+        ).fetchone()[0],
+        "orders_month": connection.execute(
+            "SELECT COUNT(*) FROM owner_demo_orders WHERE restaurant_id = ? AND date(created_at) >= date('now', 'start of month')",
+            (restaurant_id,),
+        ).fetchone()[0],
+        "menu_items": connection.execute(
+            "SELECT COUNT(*) FROM menu_items WHERE restaurant_id = ? AND is_available = 1",
+            (restaurant_id,),
+        ).fetchone()[0],
+        "customers": connection.execute(
+            "SELECT COUNT(DISTINCT customer) FROM owner_demo_orders WHERE restaurant_id = ?",
+            (restaurant_id,),
+        ).fetchone()[0],
+        "staff": connection.execute(
+            "SELECT COUNT(*) FROM owner_demo_staff WHERE restaurant_id = ?",
+            (restaurant_id,),
+        ).fetchone()[0],
+        "open_calls": connection.execute(
+            "SELECT COUNT(*) FROM owner_demo_waiter_calls WHERE restaurant_id = ? AND status = 'Open'",
+            (restaurant_id,),
+        ).fetchone()[0],
+        "active_tables": connection.execute(
+            """
+            SELECT COUNT(DISTINCT table_number) FROM owner_demo_orders
+            WHERE restaurant_id = ? AND table_number IS NOT NULL
+                AND status IN ('Pending', 'Preparing', 'Ready')
+            """,
+            (restaurant_id,),
+        ).fetchone()[0],
+    }
+    recent_orders = [dict(row) for row in connection.execute(
+        """
+        SELECT o.id, o.order_code, o.customer, o.table_number, o.status, o.source,
+            o.created_at, COALESCE(SUM(i.quantity * i.unit_price), 0) AS total,
+            COALESCE(SUM(i.quantity), 0) AS item_count,
+            COALESCE(GROUP_CONCAT(i.name, ', '), '') AS items
+        FROM owner_demo_orders o
+        LEFT JOIN owner_demo_order_items i ON i.order_id = o.id
+        WHERE o.restaurant_id = ?
+        GROUP BY o.id
+        ORDER BY o.created_at DESC, o.id DESC
+        LIMIT 40
+        """,
+        (restaurant_id,),
+    ).fetchall()]
+    top_items = [dict(row) for row in connection.execute(
+        """
+        SELECT i.name, SUM(i.quantity) AS sold, SUM(i.quantity * i.unit_price) AS revenue
+        FROM owner_demo_order_items i
+        JOIN owner_demo_orders o ON o.id = i.order_id
+        WHERE o.restaurant_id = ? AND o.status != 'Cancelled'
+        GROUP BY i.name
+        ORDER BY sold DESC, i.name
+        LIMIT 5
+        """,
+        (restaurant_id,),
+    ).fetchall()]
+    menu_items = [dict(row) for row in connection.execute(
+        """
+        SELECT id, name, category, description, price, featured, is_available
+        FROM menu_items WHERE restaurant_id = ?
+        ORDER BY category, name
+        """,
+        (restaurant_id,),
+    ).fetchall()]
+    staff = [dict(row) for row in connection.execute(
+        """
+        SELECT id, name, position, shift, status FROM owner_demo_staff
+        WHERE restaurant_id = ? ORDER BY name
+        """,
+        (restaurant_id,),
+    ).fetchall()]
+    waiter_calls = [dict(row) for row in connection.execute(
+        """
+        SELECT id, table_number, request, status, created_at
+        FROM owner_demo_waiter_calls WHERE restaurant_id = ? AND status = 'Open'
+        ORDER BY created_at DESC LIMIT 10
+        """,
+        (restaurant_id,),
+    ).fetchall()]
+    customers = [dict(row) for row in connection.execute(
+        """
+        SELECT customer AS name, COUNT(DISTINCT o.id) AS orders,
+            COALESCE(SUM(CASE WHEN o.status != 'Cancelled' THEN i.quantity * i.unit_price ELSE 0 END), 0) AS spend,
+            MAX(o.created_at) AS last_seen
+        FROM owner_demo_orders o
+        LEFT JOIN owner_demo_order_items i ON i.order_id = o.id
+        WHERE o.restaurant_id = ?
+        GROUP BY customer ORDER BY last_seen DESC LIMIT 20
+        """,
+        (restaurant_id,),
+    ).fetchall()]
+    trend_rows = connection.execute(
+        """
+        SELECT date(o.created_at) AS day, COALESCE(SUM(i.quantity * i.unit_price), 0) AS revenue
+        FROM owner_demo_orders o JOIN owner_demo_order_items i ON i.order_id = o.id
+        WHERE o.restaurant_id = ? AND date(o.created_at) >= date('now', '-6 days')
+            AND o.status != 'Cancelled'
+        GROUP BY date(o.created_at)
+        """,
+        (restaurant_id,),
+    ).fetchall()
+    revenue_by_day = {row["day"]: row["revenue"] for row in trend_rows}
+    today = datetime.now(timezone.utc).date()
+    revenue_trend = [
+        {"day": (today - timedelta(days=offset)).isoformat(),
+         "label": (today - timedelta(days=offset)).strftime("%a"),
+         "revenue": revenue_by_day.get((today - timedelta(days=offset)).isoformat(), 0)}
+        for offset in range(6, -1, -1)
+    ]
+    return {
+        "restaurant": {
+            "id": restaurant["id"],
+            "name": restaurant["name"],
+            "cuisine": restaurant["cuisine"],
+            "neighborhood": restaurant["neighborhood"],
+            "rating": restaurant["rating"],
+            "price": restaurant["price"],
+            "opening_hours": restaurant["opening_hours"],
+            "hero_image": restaurant["hero_image"],
+        },
+        "summary": summary,
+        "orders": recent_orders,
+        "top_items": top_items,
+        "menu_items": menu_items,
+        "staff": staff,
+        "waiter_calls": waiter_calls,
+        "customers": customers,
+        "revenue_trend": revenue_trend,
+    }
+
+
+@app.get("/api/owner/dashboard")
+@restaurant_owner_required
+def owner_dashboard():
+    connection = get_db()
+    restaurant = owner_restaurant(connection, current_user())
+    if not restaurant:
+        connection.close()
+        return jsonify({"error": "No restaurant is assigned to this owner account."}), 403
+    data = owner_dashboard_payload(connection, restaurant)
+    connection.close()
+    return jsonify(data)
+
+
+@app.post("/api/owner/menu")
+@restaurant_owner_required
+def owner_add_menu_item():
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return jsonify({"error": "Provide menu item details as a JSON object."}), 400
+    name = payload.get("name")
+    category = payload.get("category")
+    description = payload.get("description", "")
+    price = payload.get("price")
+    if (not isinstance(name, str) or not name.strip() or len(name.strip()) > 100
+            or not isinstance(category, str) or not category.strip() or len(category.strip()) > 50):
+        return jsonify({"error": "Enter a dish name (max 100 characters) and category (max 50 characters)."}), 400
+    if not isinstance(description, str):
+        return jsonify({"error": "Description must be text."}), 400
+    name = name.strip()
+    category = category.strip()
+    description = description.strip()
+    if not isinstance(price, int) or isinstance(price, bool) or price < 1 or price > 1000000:
+        return jsonify({"error": "Price must be a whole number between KSh 1 and KSh 1,000,000."}), 400
+    if len(description) > 250:
+        return jsonify({"error": "Description must be 250 characters or fewer."}), 400
+    connection = get_db()
+    restaurant = owner_restaurant(connection, current_user())
+    if not restaurant:
+        connection.close()
+        return jsonify({"error": "No restaurant is assigned to this owner account."}), 403
+    cursor = connection.execute(
+        """
+        INSERT INTO menu_items (restaurant_id, name, category, description, price, featured)
+        VALUES (?, ?, ?, ?, ?, 0)
+        """,
+        (restaurant["id"], name, category, description, price),
+    )
+    connection.commit()
+    item = dict(connection.execute(
+        "SELECT id, name, category, description, price, featured, is_available FROM menu_items WHERE id = ?",
+        (cursor.lastrowid,),
+    ).fetchone())
+    connection.close()
+    return jsonify({"menu_item": item}), 201
+
+
+@app.patch("/api/owner/menu/<int:item_id>")
+@restaurant_owner_required
+def owner_update_menu_item(item_id):
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return jsonify({"error": "Provide menu updates as a JSON object."}), 400
+    allowed = {"name", "category", "description", "price", "featured", "is_available"}
+    if not payload or set(payload) - allowed:
+        return jsonify({"error": "Provide one or more valid menu fields to update."}), 400
+    connection = get_db()
+    restaurant = owner_restaurant(connection, current_user())
+    if not restaurant:
+        connection.close()
+        return jsonify({"error": "No restaurant is assigned to this owner account."}), 403
+    item = connection.execute(
+        "SELECT id FROM menu_items WHERE id = ? AND restaurant_id = ?",
+        (item_id, restaurant["id"]),
+    ).fetchone()
+    if not item:
+        connection.close()
+        return jsonify({"error": "Menu item not found."}), 404
+    assignments = []
+    values = []
+    for field in ("name", "category", "description"):
+        if field in payload:
+            value = payload[field]
+            if not isinstance(value, str):
+                connection.close()
+                return jsonify({"error": f"{field} must be text."}), 400
+            value = value.strip()
+            limit = 100 if field == "name" else 50 if field == "category" else 250
+            if (field != "description" and not value) or len(value) > limit:
+                connection.close()
+                return jsonify({"error": f"Invalid {field}."}), 400
+            assignments.append(f"{field} = ?")
+            values.append(value)
+    if "price" in payload:
+        price = payload["price"]
+        if not isinstance(price, int) or isinstance(price, bool) or price < 1 or price > 1000000:
+            connection.close()
+            return jsonify({"error": "Price must be a whole number between KSh 1 and KSh 1,000,000."}), 400
+        assignments.append("price = ?")
+        values.append(price)
+    for field in ("featured", "is_available"):
+        if field in payload:
+            value = payload[field]
+            if not isinstance(value, bool):
+                connection.close()
+                return jsonify({"error": f"{field} must be true or false."}), 400
+            assignments.append(f"{field} = ?")
+            values.append(int(value))
+    values.append(item_id)
+    connection.execute(f"UPDATE menu_items SET {', '.join(assignments)} WHERE id = ?", values)
+    connection.commit()
+    updated_item = dict(connection.execute(
+        "SELECT id, name, category, description, price, featured, is_available FROM menu_items WHERE id = ?",
+        (item_id,),
+    ).fetchone())
+    connection.close()
+    return jsonify({"menu_item": updated_item})
+
+
+@app.post("/api/owner/orders")
+@restaurant_owner_required
+def owner_create_order():
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return jsonify({"error": "Provide order details as a JSON object."}), 400
+    customer = payload.get("customer")
+    table_number = payload.get("table_number", "")
+    items = payload.get("items")
+    if not isinstance(customer, str) or not customer.strip() or len(customer.strip()) > 80:
+        return jsonify({"error": "Enter a customer name (max 80 characters)."}), 400
+    if not isinstance(table_number, str):
+        return jsonify({"error": "Table number must be text."}), 400
+    customer = customer.strip()
+    table_number = table_number.strip() or None
+    if table_number and len(table_number) > 20:
+        return jsonify({"error": "Table number must be 20 characters or fewer."}), 400
+    if not isinstance(items, list) or not items or len(items) > 30:
+        return jsonify({"error": "Choose at least one menu item."}), 400
+    quantities = {}
+    for item in items:
+        if not isinstance(item, dict):
+            return jsonify({"error": "Each order item must include a menu item and quantity."}), 400
+        item_id = item.get("menu_item_id")
+        quantity = item.get("quantity")
+        if (not isinstance(item_id, int) or isinstance(item_id, bool)
+                or not isinstance(quantity, int) or isinstance(quantity, bool)
+                or quantity < 1 or quantity > 99):
+            return jsonify({"error": "Order items need a valid menu item and quantity from 1 to 99."}), 400
+        quantities[item_id] = quantities.get(item_id, 0) + quantity
+        if quantities[item_id] > 99:
+            return jsonify({"error": "Combined item quantities cannot exceed 99."}), 400
+    connection = get_db()
+    restaurant = owner_restaurant(connection, current_user())
+    if not restaurant:
+        connection.close()
+        return jsonify({"error": "No restaurant is assigned to this owner account."}), 403
+    menu = {}
+    for item_id in quantities:
+        row = connection.execute(
+            """
+            SELECT id, name, price FROM menu_items
+            WHERE id = ? AND restaurant_id = ? AND is_available = 1
+            """,
+            (item_id, restaurant["id"]),
+        ).fetchone()
+        if not row:
+            connection.close()
+            return jsonify({"error": "One or more selected dishes are unavailable."}), 400
+        menu[item_id] = row
+    order_code = f"ORD-{restaurant['id']}-{secrets.token_hex(3).upper()}"
+    cursor = connection.execute(
+        """
+        INSERT INTO owner_demo_orders
+            (restaurant_id, order_code, customer, table_number, status, source, created_at)
+        VALUES (?, ?, ?, ?, 'Pending', 'POS demo', ?)
+        """,
+        (restaurant["id"], order_code, customer, table_number, datetime.now(timezone.utc).isoformat()),
+    )
+    connection.executemany(
+        """
+        INSERT INTO owner_demo_order_items (order_id, menu_item_id, name, quantity, unit_price)
+        VALUES (?, ?, ?, ?, ?)
+        """,
+        [
+            (cursor.lastrowid, item_id, menu[item_id]["name"], quantity, menu[item_id]["price"])
+            for item_id, quantity in quantities.items()
+        ],
+    )
+    connection.commit()
+    connection.close()
+    return jsonify({"message": f"Demo order {order_code} created.", "order_code": order_code}), 201
+
+
+@app.patch("/api/owner/orders/<int:order_id>")
+@restaurant_owner_required
+def owner_update_order(order_id):
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return jsonify({"error": "Provide an order status as a JSON object."}), 400
+    status = payload.get("status")
+    if not isinstance(status, str) or status not in {"Pending", "Preparing", "Ready", "Completed", "Cancelled"}:
+        return jsonify({"error": "Choose a valid order status."}), 400
+    connection = get_db()
+    restaurant = owner_restaurant(connection, current_user())
+    if not restaurant:
+        connection.close()
+        return jsonify({"error": "No restaurant is assigned to this owner account."}), 403
+    cursor = connection.execute(
+        "UPDATE owner_demo_orders SET status = ? WHERE id = ? AND restaurant_id = ?",
+        (status, order_id, restaurant["id"]),
+    )
+    if not cursor.rowcount:
+        connection.close()
+        return jsonify({"error": "Order not found."}), 404
+    connection.commit()
+    connection.close()
+    return jsonify({"message": f"Order updated to {status}."})
+
+
+@app.post("/api/owner/waiter-calls/<int:call_id>/resolve")
+@restaurant_owner_required
+def owner_resolve_waiter_call(call_id):
+    connection = get_db()
+    restaurant = owner_restaurant(connection, current_user())
+    if not restaurant:
+        connection.close()
+        return jsonify({"error": "No restaurant is assigned to this owner account."}), 403
+    cursor = connection.execute(
+        """
+        UPDATE owner_demo_waiter_calls SET status = 'Resolved'
+        WHERE id = ? AND restaurant_id = ? AND status = 'Open'
+        """,
+        (call_id, restaurant["id"]),
+    )
+    if not cursor.rowcount:
+        connection.close()
+        return jsonify({"error": "Open waiter call not found."}), 404
+    connection.commit()
+    connection.close()
+    return jsonify({"message": "Waiter call marked as resolved."})
 
 
 @app.get("/api/admin/stats")
@@ -849,6 +1318,12 @@ def admin_verify_restaurant(restaurant_id):
 @superadmin_required
 def superadmin_dashboard():
     return render_template("index.html", page="superadmin")
+
+
+@app.get("/owner")
+@restaurant_owner_required
+def restaurant_owner_dashboard():
+    return render_template("index.html", page="owner")
 
 
 @app.get("/restaurants")

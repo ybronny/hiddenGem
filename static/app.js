@@ -230,6 +230,275 @@ async function refreshSession() {
   document.querySelector('#account-button').textContent = state.user ? 'Sign out' : 'Sign in';
 }
 
+async function loadOwnerDashboard() {
+  const views = [
+    ['overview', 'Dashboard', 'Your restaurant at a glance.', '▦'],
+    ['reports', 'Reports', 'A clear view of your restaurant’s recent sales.', '▥'],
+    ['analytics', 'Analytics', 'See what guests order and who comes back.', '↗'],
+    ['menu', 'Menu management', 'Keep your dishes, prices and availability up to date.', '▤'],
+    ['pos', 'POS / New bill', 'Create an in-house demo order from your menu.', '▣'],
+    ['kiosk', 'Kiosk mode', 'A guest-friendly preview for placing an order.', '▧'],
+    ['cash-register', 'Cash register', 'Review sample bills and order totals.', '▤'],
+    ['waiter-calls', 'Waiter calls', 'Respond to tables requesting assistance.', '♧'],
+    ['staff', 'Staff management', 'View the sample team assigned to your restaurant.', '♙'],
+    ['customers', 'Customers', 'See guests and their restaurant order history.', '♡'],
+  ];
+  main.innerHTML = `
+    <div class="admin-shell owner-shell">
+      <aside class="admin-sidebar">
+        <div class="owner-sidebar-brand"><span class="owner-sidebar-mark">HG</span><div><strong>Owner panel</strong><small>RESTAURANT DESK</small></div></div>
+        <div class="owner-restaurant-switch"><span>MANAGING</span><strong id="owner-sidebar-restaurant">Your restaurant</strong><i>⌄</i></div>
+        <nav class="admin-side-nav owner-side-nav" aria-label="Restaurant owner sections">
+          ${views.map(([key, label, , icon], index) => `${index === 0 ? '<p class="admin-side-label">YOUR RESTAURANT</p>' : ''}<button class="${key === 'overview' ? 'active' : ''}" data-owner-view="${key}"><span>${icon}</span>${label}${key === 'waiter-calls' ? '<b data-owner-call-count>0</b>' : ''}</button>`).join('')}
+        </nav>
+        <a class="admin-site-link" href="/" target="_blank" rel="noopener">↗ <span>View public website</span></a>
+        <div class="admin-profile"><span class="admin-avatar" id="owner-avatar">HG</span><div><strong id="owner-profile-name">Restaurant owner</strong><small>Restaurant owner</small></div></div>
+      </aside>
+      <section class="admin-workspace owner-workspace">
+        <div class="admin-heading">
+          <div><p class="eyebrow">RESTAURANT OWNER</p><h1 id="owner-view-title">Dashboard</h1><p id="owner-view-description">Your restaurant at a glance.</p></div>
+          <div class="admin-actions"><span class="admin-updated" id="owner-updated"></span><button class="admin-action-button" data-owner-refresh>Refresh</button><button class="admin-action-button primary" data-owner-view="pos">＋ New bill</button></div>
+        </div>
+        <div class="admin-demo-notice">DEMO WORKSPACE · Orders, sales and payments shown here are illustrative local demo data. New bills and menu edits are saved to this demo restaurant only; no real payments are processed.</div>
+        <div id="owner-view-content" aria-live="polite"><p class="admin-loading">Loading your restaurant…</p></div>
+      </section>
+    </div>`;
+
+  const content = document.querySelector('#owner-view-content');
+  const title = document.querySelector('#owner-view-title');
+  const description = document.querySelector('#owner-view-description');
+  const updated = document.querySelector('#owner-updated');
+  const restaurantLabel = document.querySelector('#owner-sidebar-restaurant');
+  const accountName = document.querySelector('#owner-topbar-name');
+  const profileName = document.querySelector('#owner-profile-name');
+  const dataResponse = await fetch('/api/owner/dashboard');
+  if (!dataResponse.ok) {
+    const data = await dataResponse.json();
+    main.innerHTML = `<section class="admin-error"><h1>Owner dashboard unavailable</h1><p>${escapeHtml(data.error || 'Could not load your restaurant dashboard.')}</p><a href="/">Return to the website</a></section>`;
+    return;
+  }
+  let data = await dataResponse.json();
+  const viewCopy = Object.fromEntries(views.map(([key, label, copy]) => [key, [label, copy]]));
+  let activeView = 'overview';
+  const money = value => `KSh ${Number(value || 0).toLocaleString('en-KE')}`;
+  const dateLabel = value => value ? new Date(value).toLocaleString([], { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' }) : '—';
+  const statusTone = status => status === 'Completed' || status === 'Ready' || status === 'Resolved' || status === 'Active' || status === 'Available' ? 'verified' : status === 'Cancelled' || status === 'On break' ? 'neutral' : 'unverified';
+  const statusPill = status => `<span class="admin-status ${statusTone(status)}">${escapeHtml(status)}</span>`;
+  const table = (headers, rows, emptyMessage) => rows.length
+    ? `<div class="admin-table-wrap"><table class="admin-table"><thead><tr>${headers.map(header => `<th>${header}</th>`).join('')}</tr></thead><tbody>${rows.join('')}</tbody></table></div>`
+    : `<p class="admin-empty">${escapeHtml(emptyMessage)}</p>`;
+  const metric = (label, value, note, icon) => `
+    <article class="admin-metric"><span class="admin-metric-icon">${icon}</span><p>${escapeHtml(label)}</p>
+    <strong>${escapeHtml(String(value))}</strong><small>${escapeHtml(note)}</small></article>`;
+  const panel = (heading, subtitle, body, action = '') => `
+    <section class="admin-panel"><div class="admin-panel-heading"><div><h2>${heading}</h2><p>${subtitle}</p></div>${action}</div>${body}</section>`;
+  const orderRows = orders => orders.map(order => {
+    const nextStatus = { Pending: 'Preparing', Preparing: 'Ready', Ready: 'Completed' }[order.status];
+    return `<tr><td><strong>${escapeHtml(order.order_code)}</strong><small class="owner-table-sub">${escapeHtml(order.source)}</small></td>
+      <td><strong>${escapeHtml(order.customer)}</strong><small class="owner-table-sub">${escapeHtml(order.table_number ? `Table ${order.table_number}` : order.items)}</small></td>
+      <td>${money(order.total)}</td><td>${statusPill(order.status)}</td><td>${escapeHtml(dateLabel(order.created_at))}</td>
+      <td>${nextStatus ? `<button class="admin-row-action" data-owner-order="${order.id}" data-next-status="${nextStatus}">${nextStatus}</button>` : '—'}</td></tr>`;
+  });
+  const revenueChart = trend => {
+    const max = Math.max(...trend.map(day => Number(day.revenue)), 1);
+    return `<div class="owner-revenue-chart">${trend.map(day => `
+      <div class="owner-chart-column" title="${escapeHtml(`${day.label}: ${money(day.revenue)}`)}">
+        <strong>${day.revenue ? escapeHtml(money(day.revenue)) : ''}</strong>
+        <i style="height:${Math.max(4, Number(day.revenue) / max * 100)}%"></i><span>${escapeHtml(day.label)}</span>
+      </div>`).join('')}</div>`;
+  };
+  const dishRows = (items, withAction = false) => items.map(item => `<tr>
+    <td><strong>${escapeHtml(item.name)}</strong>${item.description ? `<small class="owner-table-sub">${escapeHtml(item.description)}</small>` : ''}</td>
+    <td>${escapeHtml(item.category)}</td><td>${money(item.price)}</td>
+    ${withAction ? `<td>${statusPill(item.is_available ? 'Available' : 'Unavailable')}</td>
+      <td><button class="admin-row-action" data-owner-menu="${item.id}" data-owner-field="is_available" data-owner-value="${!item.is_available}">${item.is_available ? 'Pause' : 'Publish'}</button>
+      <button class="admin-row-action" data-owner-menu="${item.id}" data-owner-field="featured" data-owner-value="${!item.featured}">${item.featured ? 'Unfeature' : 'Feature'}</button></td>` : `<td>${Number(item.sold || 0)} sold</td>`}
+    </tr>`);
+
+  restaurantLabel.textContent = data.restaurant.name;
+  accountName.textContent = state.user?.name || 'Owner';
+  profileName.textContent = state.user?.name || 'Restaurant owner';
+  document.querySelector('#owner-avatar').textContent = (state.user?.name || 'HG').split(/\s+/).slice(0, 2).map(part => part[0]).join('').toUpperCase();
+  document.querySelector('[data-owner-call-count]').textContent = data.summary.open_calls.toLocaleString();
+  updated.textContent = `Updated ${new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`;
+
+  const renderView = () => {
+    document.querySelectorAll('[data-owner-view]').forEach(button => button.classList.toggle('active', button.dataset.ownerView === activeView));
+    title.textContent = viewCopy[activeView][0];
+    description.textContent = viewCopy[activeView][1];
+    const { summary, restaurant } = data;
+    if (activeView === 'overview') {
+      content.innerHTML = `
+        <section class="owner-hero">
+          <img src="${escapeHtml(restaurant.hero_image || '')}" alt="">
+          <div class="owner-hero-shade"></div>
+          <div class="owner-hero-copy"><span>YOUR RESTAURANT · ${escapeHtml(restaurant.neighborhood)}</span><h2>${escapeHtml(restaurant.name)}</h2>
+            <p>${escapeHtml(restaurant.cuisine)} <i>·</i> ★ ${escapeHtml(restaurant.rating)} <i>·</i> ${escapeHtml(restaurant.opening_hours || 'Hours not set')}</p></div>
+          <a href="/restaurants/${restaurant.id}" target="_blank" rel="noopener">View listing ↗</a>
+        </section>
+        <div class="admin-metrics owner-metrics">
+          ${metric("Today's revenue", money(summary.revenue_today), `${summary.orders_today} orders today · demo`, '↗')}
+          ${metric('This month', money(summary.revenue_month), `${summary.orders_month} orders · demo`, '▥')}
+          ${metric('Total orders', summary.orders_month, 'Since the start of this month', '▣')}
+          ${metric('Menu items', summary.menu_items, 'Available to guests', '▤')}
+        </div>
+        <div class="owner-capacity-strip"><div><span class="owner-capacity-icon">♙</span><div><small>STAFF ON YOUR TEAM</small><strong>${summary.staff} people</strong></div></div>
+          <div><span class="owner-capacity-icon">♧</span><div><small>WAITER CALLS</small><strong>${summary.open_calls} need attention</strong></div><button class="owner-inline-link" data-owner-view="waiter-calls">Respond ↗</button></div>
+          <div><span class="owner-capacity-icon">⌂</span><div><small>TABLES IN SERVICE</small><strong>${summary.active_tables} active tables</strong></div></div>
+          <div><span class="owner-capacity-icon">★</span><div><small>GUEST RATING</small><strong>${escapeHtml(String(restaurant.rating))} / 5</strong></div></div>
+        </div>
+        <div class="owner-content-grid">
+          ${panel('Recent orders', 'Your latest sample orders', table(['ORDER', 'CUSTOMER / TABLE', 'AMOUNT', 'STATUS', 'TIME', 'ACTION'], orderRows(data.orders.slice(0, 6)), 'No orders yet.'), '<button data-owner-view="cash-register">View all ↗</button>')}
+          ${panel('Top selling items', 'Popular dishes in your sample orders', `<div class="owner-top-items">${data.top_items.map((item, index) => `<div class="owner-top-item"><span class="owner-rank">0${index + 1}</span><div><strong>${escapeHtml(item.name)}</strong><small>${Number(item.sold).toLocaleString()} sold</small></div><b>${money(item.revenue)}</b></div>`).join('') || '<p class="admin-empty">No item sales yet.</p>'}`, '<button data-owner-view="analytics">See analytics ↗</button>')}
+        </div>
+        ${panel('Sales this week', 'Illustrative sample-order revenue · KSh', revenueChart(data.revenue_trend), '<button data-owner-view="reports">Open reports ↗</button>')}`;
+    } else if (activeView === 'reports') {
+      const completed = data.orders.filter(order => order.status === 'Completed').length;
+      const average = summary.orders_month ? Math.round(summary.revenue_month / summary.orders_month) : 0;
+      const bestSellerRows = data.top_items.map(item => `<tr><td><strong>${escapeHtml(item.name)}</strong></td><td>${Number(item.sold)}</td><td>${money(item.revenue)}</td></tr>`);
+      content.innerHTML = `<div class="admin-metrics owner-metrics">
+        ${metric('Today', money(summary.revenue_today), `${summary.orders_today} sample orders`, '↗')}
+        ${metric('Month to date', money(summary.revenue_month), `${summary.orders_month} sample orders`, '▥')}
+        ${metric('Average order', money(average), 'Month-to-date sample average', '◉')}
+        ${metric('Completed orders', completed, 'In the loaded recent-order sample', '✓')}
+      </div>${panel('Revenue trend', 'Daily sample order totals · last 7 days', revenueChart(data.revenue_trend))}
+      <div class="owner-content-grid">${panel('Best sellers', 'Ranked by sample units sold', table(['DISH', 'UNITS SOLD', 'DEMO REVENUE'], bestSellerRows, 'No item sales to report.'))}
+      ${panel('Sales snapshot', 'Demo figures only', `<div class="admin-inventory"><div><span>Available menu items</span><strong>${summary.menu_items}</strong></div><div><span>Returning sample guests</span><strong>${data.customers.filter(customer => customer.orders > 1).length}</strong></div><div><span>Open waiter calls</span><strong>${summary.open_calls}</strong></div><div><span>Restaurant rating</span><strong>★ ${escapeHtml(String(restaurant.rating))}</strong></div></div>`)}</div>`;
+    } else if (activeView === 'analytics') {
+      const topItems = data.top_items.map((item, index) => `<div class="owner-analytics-row"><span class="owner-rank">0${index + 1}</span><div><strong>${escapeHtml(item.name)}</strong><small>${Number(item.sold)} sold</small><i><b style="width:${Math.max(5, Number(item.sold) / Math.max(...data.top_items.map(dish => dish.sold), 1) * 100)}%"></b></i></div><strong>${money(item.revenue)}</strong></div>`).join('');
+      const customerRows = data.customers.map(customer => `
+        <tr><td><strong>${escapeHtml(customer.name)}</strong></td><td>${customer.orders}</td>
+        <td>${money(customer.spend)}</td><td>${escapeHtml(dateLabel(customer.last_seen))}</td></tr>`);
+      content.innerHTML = `<div class="owner-content-grid">${panel('Sales over time', 'Daily sample order revenue', revenueChart(data.revenue_trend))}
+        ${panel('Guest favourites', 'Best-selling menu items', `<div class="owner-analytics-list">${topItems || '<p class="admin-empty">No item sales to analyse.</p>'}</div>`)}</div>
+        ${panel('Most frequent guests', 'Based on sample orders saved for this demo restaurant', table(['CUSTOMER', 'ORDERS', 'SAMPLE SPEND', 'LAST VISIT'], customerRows, 'No guest activity yet.'))}`;
+    } else if (activeView === 'menu') {
+      const menuForm = `<form class="owner-menu-form" data-owner-menu-form>
+        <label>Dish name<input name="name" required maxlength="100" placeholder="e.g. Coconut chicken curry"></label>
+        <label>Category<input name="category" required maxlength="50" placeholder="Mains"></label>
+        <label>Description<input name="description" maxlength="250" placeholder="A short description"></label>
+        <label>Price (KSh)<input name="price" type="number" min="1" max="1000000" step="1" required placeholder="850"></label>
+        <button class="admin-action-button primary" type="submit">＋ Add menu item</button>
+      </form>`;
+      content.innerHTML = `${panel('Add a dish', 'New items appear in the restaurant menu and POS.', menuForm)}
+        ${panel('Your menu', `${data.menu_items.length} dishes · paused items stay hidden from guests`, table(['DISH', 'CATEGORY', 'PRICE', 'VISIBILITY', 'ACTIONS'], dishRows(data.menu_items, true), 'Your menu is empty. Add your first dish above.'))}`;
+    } else if (activeView === 'pos' || activeView === 'kiosk') {
+      const kiosk = activeView === 'kiosk';
+      const available = data.menu_items.filter(item => item.is_available);
+      const composer = `<p class="owner-demo-inline">Demo checkout only — this creates a sample order. No payment is taken.</p>
+        <form class="owner-order-form ${kiosk ? 'owner-kiosk-form' : ''}" data-owner-order-form>
+          <div class="owner-order-fields"><label>${kiosk ? 'Your name' : 'Customer name'}<input name="customer" required maxlength="80" placeholder="${kiosk ? 'Guest name' : 'Walk-in guest'}"></label>
+          <label>Table number <input name="table_number" maxlength="20" placeholder="e.g. 05 (optional)"></label></div>
+          <div class="owner-order-menu">${available.map(item => `<label class="owner-order-choice"><input type="checkbox" name="menu_item" value="${item.id}"><span><strong>${escapeHtml(item.name)}</strong><small>${escapeHtml(item.category)}</small></span><b>${money(item.price)}</b><input type="number" name="quantity_${item.id}" min="1" max="99" value="1" aria-label="Quantity of ${escapeHtml(item.name)}"></label>`).join('') || '<p class="admin-empty">Add an available dish before creating an order.</p>'}</div>
+          <button class="admin-action-button primary" type="submit">Create ${kiosk ? 'demo order' : 'new bill'}</button>
+        </form>`;
+      content.innerHTML = `${panel(kiosk ? 'Guest kiosk preview' : 'Create a new bill', kiosk ? 'A simple self-service order flow for your guests.' : 'Select items from your restaurant menu.', composer)}`;
+    } else if (activeView === 'cash-register') {
+      const due = data.orders.filter(order => ['Pending', 'Preparing', 'Ready'].includes(order.status)).reduce((sum, order) => sum + Number(order.total), 0);
+      content.innerHTML = `<div class="admin-metrics owner-metrics">
+        ${metric('Sales today', money(summary.revenue_today), 'Completed and in-progress demo orders', '↗')}
+        ${metric('Bills this month', summary.orders_month, 'All sample orders this month', '▣')}
+        ${metric('Open bill value', money(due), 'Pending, preparing and ready sample orders', '◷')}
+        ${metric('Completed today', data.orders.filter(order => order.status === 'Completed' && order.created_at.slice(0, 10) === new Date().toISOString().slice(0, 10)).length, 'In the loaded recent orders', '✓')}
+      </div>${panel('Recent bills', 'Sample register activity · no real payments', table(['BILL', 'CUSTOMER', 'ITEMS', 'TOTAL', 'STATUS', 'SOURCE', 'TIME'], data.orders.map(order => `<tr><td><strong>${escapeHtml(order.order_code)}</strong></td><td>${escapeHtml(order.customer)}</td><td>${escapeHtml(order.items)}</td><td>${money(order.total)}</td><td>${statusPill(order.status)}</td><td>${escapeHtml(order.source)}</td><td>${escapeHtml(dateLabel(order.created_at))}</td></tr>`), 'No bills have been recorded.'))}`;
+    } else if (activeView === 'waiter-calls') {
+      content.innerHTML = panel('Guest assistance requests', `${data.waiter_calls.length} open calls · demo table requests`, table(['TABLE', 'REQUEST', 'RECEIVED', 'STATUS', 'ACTION'], data.waiter_calls.map(call => `<tr><td><strong>Table ${escapeHtml(call.table_number)}</strong></td><td>${escapeHtml(call.request)}</td><td>${escapeHtml(dateLabel(call.created_at))}</td><td>${statusPill(call.status)}</td><td><button class="admin-row-action" data-owner-call="${call.id}">Mark resolved</button></td></tr>`), 'All clear — no waiter calls need attention.'));
+    } else if (activeView === 'staff') {
+      content.innerHTML = panel('Your team', `${data.staff.length} sample team members`, table(['TEAM MEMBER', 'ROLE', 'SHIFT', 'STATUS'], data.staff.map(person => `<tr><td><strong>${escapeHtml(person.name)}</strong></td><td>${escapeHtml(person.position)}</td><td>${escapeHtml(person.shift)}</td><td>${statusPill(person.status)}</td></tr>`), 'No staff records yet.'));
+    } else if (activeView === 'customers') {
+      content.innerHTML = `<div class="admin-metrics owner-metrics">${metric('Guest profiles', summary.customers, 'Unique sample customers', '♡')}${metric('Orders this month', summary.orders_month, 'Sample restaurant orders', '▣')}${metric('Guest rating', `★ ${restaurant.rating}`, 'Restaurant listing rating', '☆')}${metric('Top guests', data.customers.filter(customer => customer.orders > 1).length, 'Guests with repeat sample visits', '↗')}</div>
+        ${panel('Recent guests', 'Customer activity from sample orders', table(['CUSTOMER', 'ORDERS', 'SAMPLE SPEND', 'LAST VISIT'], data.customers.map(customer => `<tr><td><strong>${escapeHtml(customer.name)}</strong></td><td>${customer.orders}</td><td>${money(customer.spend)}</td><td>${escapeHtml(dateLabel(customer.last_seen))}</td></tr>`), 'No customer activity yet.'))}`;
+    }
+  };
+
+  const refresh = async () => {
+    const response = await fetch('/api/owner/dashboard');
+    const result = await response.json();
+    if (!response.ok) {
+      showToast(result.error || 'Could not refresh the restaurant dashboard.');
+      return;
+    }
+    data = result;
+    document.querySelector('[data-owner-call-count]').textContent = data.summary.open_calls.toLocaleString();
+    updated.textContent = `Updated ${new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`;
+    renderView();
+  };
+  const sendOwnerRequest = async (url, method, payload) => {
+    const response = await fetch(url, {
+      method,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const result = await response.json();
+    if (!response.ok) {
+      showToast(result.error || 'That action could not be completed.');
+      return false;
+    }
+    showToast(result.message || 'Changes saved.');
+    await refresh();
+    return true;
+  };
+
+  main.addEventListener('click', async event => {
+    const viewButton = event.target.closest('[data-owner-view]');
+    if (viewButton) {
+      activeView = viewButton.dataset.ownerView;
+      renderView();
+      return;
+    }
+    if (event.target.closest('[data-owner-refresh]')) {
+      await refresh();
+      return;
+    }
+    const orderButton = event.target.closest('[data-owner-order]');
+    if (orderButton) {
+      await sendOwnerRequest(`/api/owner/orders/${orderButton.dataset.ownerOrder}`, 'PATCH', { status: orderButton.dataset.nextStatus });
+      return;
+    }
+    const menuButton = event.target.closest('[data-owner-menu]');
+    if (menuButton) {
+      await sendOwnerRequest(`/api/owner/menu/${menuButton.dataset.ownerMenu}`, 'PATCH', {
+        [menuButton.dataset.ownerField]: menuButton.dataset.ownerValue === 'true',
+      });
+      return;
+    }
+    const callButton = event.target.closest('[data-owner-call]');
+    if (callButton) {
+      await sendOwnerRequest(`/api/owner/waiter-calls/${callButton.dataset.ownerCall}/resolve`, 'POST', {});
+    }
+  });
+  main.addEventListener('submit', async event => {
+    if (event.target.matches('[data-owner-menu-form]')) {
+      event.preventDefault();
+      const form = event.target;
+      const payload = Object.fromEntries(new FormData(form).entries());
+      payload.price = Number(payload.price);
+      if (await sendOwnerRequest('/api/owner/menu', 'POST', payload)) activeView = 'menu';
+      return;
+    }
+    if (event.target.matches('[data-owner-order-form]')) {
+      event.preventDefault();
+      const form = event.target;
+      const formData = new FormData(form);
+      const payload = {
+        customer: formData.get('customer'),
+        table_number: formData.get('table_number'),
+        items: [...form.querySelectorAll('input[name="menu_item"]:checked')].map(input => ({
+          menu_item_id: Number(input.value),
+          quantity: Number(formData.get(`quantity_${input.value}`)),
+        })),
+      };
+      if (!payload.items.length) {
+        showToast('Choose at least one dish for this order.');
+        return;
+      }
+      activeView = 'cash-register';
+      await sendOwnerRequest('/api/owner/orders', 'POST', payload);
+    }
+  });
+  renderView();
+}
+
 async function loadSuperadminDashboard() {
   main.innerHTML = `
     <div class="admin-shell">
@@ -1057,7 +1326,7 @@ async function handleAccountButtonClick() {
   if (!response.ok) { showToast(data.error || 'Could not sign out.'); return; }
   await refreshSession();
   showToast(data.message);
-  if (page === 'superadmin') { window.location = '/'; return; }
+  if (page === 'superadmin' || page === 'owner') { window.location = '/'; return; }
   if (page === 'restaurants') await loadRestaurantPage();
 }
 
@@ -1095,7 +1364,9 @@ authForm.addEventListener('submit', async event => {
   modal.hidden = true;
   showToast(data.message);
   await refreshSession();
-  if (data.user?.role === 'superadmin' || state.user?.role === 'superadmin') {
+  if (data.user?.role === 'restaurant_owner' || state.user?.role === 'restaurant_owner') {
+    window.location = '/owner';
+  } else if (data.user?.role === 'superadmin' || state.user?.role === 'superadmin') {
     window.location = '/superadmin';
   }
 });
@@ -1109,6 +1380,7 @@ async function startPage() {
   if (page === 'offers') await loadOffersPage();
   if (page === 'about') loadAboutPage();
   if (page === 'superadmin') await loadSuperadminDashboard();
+  if (page === 'owner') await loadOwnerDashboard();
 }
 
 startPage();
